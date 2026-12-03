@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private String tab = "Today";
     private String photoSlot = "current";
     private LocalDate lastDate;
+    private boolean returningFromNotificationSettings;
+    private TextView coachText;
 
     // Workout Rest Timer state
     private CountDownTimer restTimer;
@@ -86,11 +88,14 @@ public class MainActivity extends Activity {
             tab = state.getString("tab", "Today");
             photoSlot = state.getString("photoSlot", "current");
             timerTimeRemainingMs = state.getLong("timerTimeRemainingMs", 60000);
+            timerTotalDurationMs = state.getLong("timerTotalDurationMs",60000);
             isTimerRunning = state.getBoolean("isTimerRunning", false);
         }
         Reminders.channel(this);
+        Reminders.refresh(this,true);
         if (state == null) openReminderTab(getIntent());
         render();
+        if (isTimerRunning && timerTimeRemainingMs > 0) startRestTimer(timerTimeRemainingMs);
     }
 
     private void openReminderTab(Intent intent) {
@@ -113,6 +118,7 @@ public class MainActivity extends Activity {
         out.putString("tab", tab);
         out.putString("photoSlot", photoSlot);
         out.putLong("timerTimeRemainingMs", timerTimeRemainingMs);
+        out.putLong("timerTotalDurationMs",timerTotalDurationMs);
         out.putBoolean("isTimerRunning", isTimerRunning);
     }
 
@@ -120,7 +126,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         Reminders.refresh(this, false);
-        if (lastDate != null && !lastDate.equals(LocalDate.now())) {
+        if (returningFromNotificationSettings || (lastDate != null && !lastDate.equals(LocalDate.now()))) {
+            returningFromNotificationSettings = false;
             render();
         }
     }
@@ -372,7 +379,9 @@ public class MainActivity extends Activity {
 
         LinearLayout coach = card(body);
         title(coach, "Your next step");
-        desc(coach, nextStep(lastDate));
+        coachText = text(nextStep(lastDate),14,MUTED,false);
+        add(coach,coachText);
+        space(coach,8);
         button(coach, "Reminders & routine settings", false, () -> { tab = "Profile"; render(); });
         dailyCheckIn();
 
@@ -423,6 +432,7 @@ public class MainActivity extends Activity {
                 int n = count(date);
                 summary.setText(n + " of " + Plan.HABITS.length + " complete");
                 pb.setProgress(n);
+                if (coachText != null) coachText.setText(nextStep(date));
             });
         }
 
@@ -1101,6 +1111,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean("notification_requested",true).apply();
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},71);
             } else {
+                returningFromNotificationSettings = true;
                 startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
             }
         });
