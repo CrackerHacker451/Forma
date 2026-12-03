@@ -1,0 +1,3 @@
+package com.forma.selfcare;
+import java.time.LocalDate;
+class PlanTest { public static void main(String[] args){if(!Plan.protein(60).equals("84–108 g/day"))throw new AssertionError();LocalDate d=LocalDate.of(2026,12,3);if(Plan.journeyDay(d,d)!=1||Plan.journeyDay(d,d.plusDays(100))!=90||Plan.journeyDay(d,d.minusDays(1))!=1)throw new AssertionError();for(int i=1;i<=7;i++)for(boolean gym:new boolean[]{true,false})for(String e:Plan.exercises(i,gym))if(e.split("\\|").length!=2)throw new AssertionError();System.out.println("Plan tests passed: protein calculation, journey bounds, seven-day exercise plans.");}}
