@@ -1,6 +1,6 @@
 package com.forma.selfcare;
 
-import android.content.SharedPreferences;
+import java.util.function.ToIntFunction;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 
@@ -8,7 +8,7 @@ final class Plan {
     static final String[] HABITS = {
         "Morning skincare",
         "Apply sunscreen",
-        "Hydration (8 glasses)",
+        "Hydration",
         "Movement or recovery",
         "Night skincare",
         "Wind down for sleep"
@@ -36,7 +36,7 @@ final class Plan {
     static final int DEFAULT_WATER_GOAL = 8;
 
     static String getDailyQuote(LocalDate date) {
-        int index = Math.abs(date.hashCode()) % MINDFUL_QUOTES.length;
+        int index = Math.floorMod(date.hashCode(), MINDFUL_QUOTES.length);
         return MINDFUL_QUOTES[index];
     }
 
@@ -129,16 +129,11 @@ final class Plan {
         return Math.round(kg * 1.4) + "–" + Math.round(kg * 1.8) + " g/day";
     }
 
-    static int calculateStreak(SharedPreferences prefs, LocalDate today) {
+    static int calculateStreak(LocalDate today, ToIntFunction<LocalDate> completed) {
         int streak = 0;
         LocalDate d = today;
         while (d != null) {
-            int count = 0;
-            for (int i = 0; i < HABITS.length; i++) {
-                if (prefs.getBoolean("habit:" + d + ":" + i, false)) {
-                    count++;
-                }
-            }
+            int count = completed.applyAsInt(d);
             if (count >= 4) {
                 streak++;
                 d = d.minusDays(1);

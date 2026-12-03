@@ -17,8 +17,9 @@ jobs:
       - name: Test plan logic
         run: |
           mkdir -p /tmp/forma-tests
-          javac -d /tmp/forma-tests app/src/main/java/com/forma/selfcare/Plan.java tests/PlanTest.java
+          javac -d /tmp/forma-tests app/src/main/java/com/forma/selfcare/Plan.java app/src/main/java/com/forma/selfcare/ReminderTimes.java tests/PlanTest.java tests/ReminderTimesTest.java
           java -cp /tmp/forma-tests com.forma.selfcare.PlanTest
+          java -cp /tmp/forma-tests com.forma.selfcare.ReminderTimesTest
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
