@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private String tab = "Today";
     private String photoSlot = "current";
     private LocalDate lastDate;
+    private boolean returningFromNotificationSettings;
+    private TextView coachText;
 
     // Workout Rest Timer state
     private CountDownTimer restTimer;
@@ -86,8 +88,27 @@ public class MainActivity extends Activity {
             tab = state.getString("tab", "Today");
             photoSlot = state.getString("photoSlot", "current");
             timerTimeRemainingMs = state.getLong("timerTimeRemainingMs", 60000);
+            timerTotalDurationMs = state.getLong("timerTotalDurationMs",60000);
             isTimerRunning = state.getBoolean("isTimerRunning", false);
         }
+        Reminders.channel(this);
+        Reminders.refresh(this,true);
+        if (state == null) openReminderTab(getIntent());
+        render();
+        if (isTimerRunning && timerTimeRemainingMs > 0) startRestTimer(timerTimeRemainingMs);
+    }
+
+    private void openReminderTab(Intent intent) {
+        if (intent == null) return;
+        String target = intent.getStringExtra("open_tab");
+        if ("Today".equals(target) || "Train".equals(target) || "Progress".equals(target)) tab = target;
+        intent.removeExtra("open_tab");
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openReminderTab(intent);
         render();
     }
 
@@ -97,13 +118,16 @@ public class MainActivity extends Activity {
         out.putString("tab", tab);
         out.putString("photoSlot", photoSlot);
         out.putLong("timerTimeRemainingMs", timerTimeRemainingMs);
+        out.putLong("timerTotalDurationMs",timerTotalDurationMs);
         out.putBoolean("isTimerRunning", isTimerRunning);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (lastDate != null && !lastDate.equals(LocalDate.now())) {
+        Reminders.refresh(this, false);
+        if (returningFromNotificationSettings || (lastDate != null && !lastDate.equals(LocalDate.now()))) {
+            returningFromNotificationSettings = false;
             render();
         }
     }
@@ -241,7 +265,7 @@ public class MainActivity extends Activity {
         top.setPadding(dp(20), dp(14), dp(20), dp(14));
         TextView brand = text("FORMA.", 23, ACCENT, true);
         weight(top, brand);
-        int streak = Plan.calculateStreak(prefs, lastDate);
+        int streak = Plan.calculateStreak(lastDate, this::count);
         if (streak > 0) {
             TextView streakBadge = text("🔥 " + streak + "d streak", 12, ACCENT, true);
             streakBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -353,6 +377,14 @@ public class MainActivity extends Activity {
         heading(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH),
                 greetingName, "Small actions. Stronger habits. Your pace.");
 
+        LinearLayout coach = card(body);
+        title(coach, "Your next step");
+        coachText = text(nextStep(lastDate),14,MUTED,false);
+        add(coach,coachText);
+        space(coach,8);
+        button(coach, "Reminders & routine settings", false, () -> { tab = "Profile"; render(); });
+        dailyCheckIn();
+
         // Daily Mindful Quote Banner
         LinearLayout quoteCard = card(body);
         quoteCard.setBackground(bg(ACCENT_BG, 16, BORDER));
@@ -400,18 +432,20 @@ public class MainActivity extends Activity {
                 int n = count(date);
                 summary.setText(n + " of " + Plan.HABITS.length + " complete");
                 pb.setProgress(n);
+                if (coachText != null) coachText.setText(nextStep(date));
             });
         }
 
         // Water Intake Tracker Card
+        final int waterGoal = prefs.getInt("water_goal", Plan.DEFAULT_WATER_GOAL);
         LinearLayout wCard = card(body);
         title(wCard, "Daily Hydration");
         int waterIntake = prefs.getInt("water:" + date, 0);
-        TextView waterText = text(waterIntake + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed", 14, ACCENT, true);
+        TextView waterText = text(waterIntake + " / " + waterGoal + " glasses completed", 14, ACCENT, true);
         add(wCard, waterText);
         space(wCard, 8);
         ProgressBar wBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        wBar.setMax(Plan.DEFAULT_WATER_GOAL);
+        wBar.setMax(waterGoal);
         wBar.setProgress(waterIntake);
         wBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
         wBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(BORDER));
@@ -424,17 +458,25 @@ public class MainActivity extends Activity {
             if (current > 0) {
                 current--;
                 prefs.edit().putInt("water:" + date, current).apply();
-                waterText.setText(current + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed");
+                waterText.setText(current + " / " + waterGoal + " glasses completed");
                 wBar.setProgress(current);
+                if (current < waterGoal && prefs.getBoolean(hk(date,2),false)) {
+                    prefs.edit().putBoolean(hk(date,2),false).apply();
+                    render();
+                }
             }
         });
         TextView plusBtn = button("  + Add Glass  ", true, () -> {
-            int current = prefs.getInt("water:" + date, 0) + 1;
+            int previous = prefs.getInt("water:" + date, 0);
+            if (previous >= 100) return;
+            int current = previous + 1;
             prefs.edit().putInt("water:" + date, current).apply();
-            if (current >= Plan.DEFAULT_WATER_GOAL) {
+            if (current >= waterGoal && !prefs.getBoolean(hk(date, 2), false)) {
                 prefs.edit().putBoolean(hk(date, 2), true).apply();
+                render();
+                return;
             }
-            waterText.setText(current + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed");
+            waterText.setText(current + " / " + waterGoal + " glasses completed");
             wBar.setProgress(current);
         });
         weight(waterBtns, minusBtn);
@@ -653,6 +695,33 @@ public class MainActivity extends Activity {
             if (prefs.getBoolean(prefix + i, false)) n++;
         }
         return n;
+    }
+
+    private String nextStep(LocalDate date) {
+        if (!prefs.getBoolean(hk(date,0),false)) return "Start with a gentle skincare routine.";
+        if (!prefs.getBoolean(hk(date,1),false)) return "Prepare sunscreen if you are heading outdoors.";
+        if (!prefs.getBoolean(hk(date,3),false)) return "Plan a little movement or active recovery.";
+        if (!prefs.getBoolean(hk(date,4),false)) return "Save a few minutes for your evening routine.";
+        return "You've made time for yourself today. Rest and reflect when ready.";
+    }
+
+    private void dailyCheckIn() {
+        LinearLayout c = card(body);
+        title(c, "Daily check-in");
+        desc(c, "Optional: how is your energy today? Choose recovery when you need it.");
+        String key = "energy:" + lastDate;
+        TextView current = text(prefs.getString(key, "Not recorded"), 14, ACCENT, true);
+        add(c,current);
+        space(c,8);
+        LinearLayout options = row();
+        for (String value : new String[]{"Low","Okay","High"}) {
+            weight(options,button(value,false,() -> {
+                prefs.edit().putString(key,value).apply();
+                current.setText(value);
+            }));
+        }
+        add(c,options);
+        button(c,"Clear check-in",false,() -> { prefs.edit().remove(key).apply(); current.setText("Not recorded"); });
     }
 
     // --- TAB 3: CARE ---
@@ -988,10 +1057,26 @@ public class MainActivity extends Activity {
         });
         desc(p, "General guidance estimate for active adults engaging in strength training. Consult a healthcare provider for personalized medical advice.");
 
+        reminderSettings();
+
+        LinearLayout routine = card(body);
+        title(routine,"Routine preferences");
+        desc(routine,"Set a personal hydration tracking goal; needs vary. This is not a medical recommendation.");
+        EditText goal = field("Glasses",Integer.toString(prefs.getInt("water_goal",Plan.DEFAULT_WATER_GOAL)),true);
+        add(routine,goal);
+        button(routine,"Save hydration goal",false,() -> {
+            try {
+                int n = Integer.parseInt(goal.getText().toString().trim());
+                if(n<1 || n>20) throw new NumberFormatException();
+                prefs.edit().putInt("water_goal",n).apply();
+                Toast.makeText(this,"Goal saved",Toast.LENGTH_SHORT).show();
+            } catch(NumberFormatException e) { goal.setError("Enter a whole number from 1 to 20"); }
+        });
+
         // Privacy Section
         LinearLayout privacy = card(body);
         title(privacy, "Privacy & Offline Security");
-        desc(privacy, "Forma is 100% offline. Zero network permission, zero cloud uploads, zero tracking. All journal entries and photos are encrypted strictly on this device.");
+        desc(privacy, "Forma is 100% offline. Zero network permission, zero cloud uploads, zero tracking. Journal entries and photos are stored in Android app-private storage. No separate app-level encryption is implemented.");
         space(privacy, 12);
         button(privacy, "Clear All App Data", false, () -> new AlertDialog.Builder(this)
                 .setTitle("Delete all local data?")
@@ -1003,6 +1088,7 @@ public class MainActivity extends Activity {
                         File f = photo(s);
                         if (f.exists() && !f.delete()) ok = false;
                     }
+                    Reminders.cancelAll(this);
                     prefs.edit().clear().putString("start", LocalDate.now().toString()).commit();
                     Toast.makeText(this, ok ? "Local data cleared" : "Some photo files could not be deleted", Toast.LENGTH_LONG).show();
                     tab = "Today";
@@ -1012,7 +1098,51 @@ public class MainActivity extends Activity {
         // About Card
         LinearLayout about = card(body);
         title(about, "About Forma");
-        desc(about, "Version 1.1 · An offline self-care, habit tracking, and strength companion.");
+        desc(about, "Version 2.0 · An offline self-care, habit tracking, and strength companion.");
+    }
+
+    private void reminderSettings() {
+        LinearLayout c = card(body);
+        title(c,"Smart reminders");
+        desc(c,Reminders.allowed(this) ? "Notifications are available. Choose your routine below." : "Notifications are blocked. Enable them to receive reminders.");
+        space(c,8);
+        button(c,"Enable notifications",true,() -> {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("notification_requested",false)) {
+                prefs.edit().putBoolean("notification_requested",true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},71);
+            } else {
+                returningFromNotificationSettings = true;
+                startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
+            }
+        });
+        button(c,"Use suggested reminder schedule",false,() -> {
+            for (int i=0;i<Reminders.NAMES.length;i++) {
+                prefs.edit().putBoolean("reminder_on_"+i,true).apply();
+                Reminders.schedule(this,i);
+            }
+            render();
+        });
+        for (int i=0;i<Reminders.NAMES.length;i++) {
+            final int id=i;
+            check(c,Reminders.NAMES[i],i==3?"Every Sunday":"Every day",Reminders.enabled(this,id),v -> {
+                prefs.edit().putBoolean("reminder_on_"+id,v).apply();
+                Reminders.schedule(this,id);
+            });
+            int m=Reminders.minute(this,id);
+            button(c,String.format(Locale.getDefault(),"Change time · %02d:%02d",m/60,m%60),false,() ->
+                new android.app.TimePickerDialog(this,(picker,hour,min)->{
+                    prefs.edit().putInt("reminder_min_"+id,hour*60+min).apply();
+                    Reminders.schedule(this,id);
+                    render();
+                },m/60,m%60,true).show());
+        }
+        button(c,"Send test notification",false,() -> Toast.makeText(this,Reminders.test(this) ? "Test notification sent" : "Allow notifications in Android settings first",Toast.LENGTH_LONG).show());
+        desc(c,"Reminders skip completed routines. Android may delay delivery during battery saving. Force-stopped apps must be reopened.");
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode,permissions,results);
+        if (requestCode==71) { Reminders.refresh(this,true); render(); }
     }
 
     private String proteinText(String value, boolean adult) {
