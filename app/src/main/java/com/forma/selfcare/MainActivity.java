@@ -61,7 +61,9 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout root, body, nav;
     private ScrollView scroll;
-    private String tab = "Today";
+    private String tab = "Study";
+    private final java.util.Set<Integer> expandedSubjects = new java.util.HashSet<>();
+    private static final int PICK_STUDY_PLAN = 43;
     private String photoSlot = "current";
     private LocalDate lastDate;
     private boolean returningFromNotificationSettings;
@@ -75,7 +77,7 @@ public class MainActivity extends Activity {
     private TextView timerDisplayRef;
     private TextView timerToggleBtnRef;
 
-    private final String[] tabs = {"Today", "Train", "Care", "Progress", "Life", "Profile"};
+    private final String[] tabs = {"Study", "Today", "Train", "Care", "Progress", "Profile"};
 
     @Override
     public void onCreate(Bundle state) {
@@ -85,12 +87,13 @@ public class MainActivity extends Activity {
             prefs.edit().putString("start", LocalDate.now().toString()).apply();
         }
         if (state != null) {
-            tab = state.getString("tab", "Today");
+            tab = state.getString("tab", "Study");
             photoSlot = state.getString("photoSlot", "current");
             timerTimeRemainingMs = state.getLong("timerTimeRemainingMs", 60000);
             timerTotalDurationMs = state.getLong("timerTotalDurationMs",60000);
             isTimerRunning = state.getBoolean("isTimerRunning", false);
         }
+        if ("Life".equals(tab)) tab = "Study";
         Reminders.channel(this);
         Reminders.refresh(this,true);
         if (state == null) openReminderTab(getIntent());
@@ -295,8 +298,12 @@ public class MainActivity extends Activity {
             case "Progress":
                 progress();
                 break;
-            case "Life":
-                life();
+            case "Study":
+                studies();
+                break;
+            case "Projects":
+                heading("PROJECTS", "Project notes", "Keep components, tasks and deadlines together.");
+                studyProject();
                 break;
             case "Profile":
                 profile();
@@ -374,74 +381,165 @@ public class MainActivity extends Activity {
     }
 
 
-    // Private, editable planning tools; no personal information is bundled.
-    private void life() {
-        heading("PLAN / 05", "Life planner", "Study, spending and personal care in one offline space.");
-        LinearLayout a = card(body);
-        title(a, "Academic recovery");
-        desc(a, "Record your own exam dates, marks and syllabus. Prioritize upcoming exams and practise weak topics.");
-        String[] subjects = {"Mathematics", "Applied Physics", "Technical English", "Python Programming", "System & AI Essentials"};
-        for (int i=0;i<subjects.length;i++) {
-            final String key="life_subject_"+i;
-            label(a, subjects[i]);
-            desc(a, prefs.getString(key+"_date","Exam date not set") + " · Last score: " + prefs.getString(key+"_score","—") + " · Target: " + prefs.getString(key+"_target","—"));
-            button(a,"Edit exam, marks & syllabus",false,()->editSubject(key));
-            String syllabus=prefs.getString(key+"_topics","");
-            if (!syllabus.trim().isEmpty()) {
-                String[] topics=syllabus.split("\\n");
-                int done=0;
-                for(String topic:topics) if(!topic.trim().isEmpty() && prefs.getBoolean(key+"_done_"+topic.trim(),false)) done++;
-                int total=0; for(String topic:topics) if(!topic.trim().isEmpty()) total++;
-                if(total>0) { desc(a,done+" / "+total+" topics revised"); bar(a,done,total); }
-                for(String topic:topics) {
-                    final String t=topic.trim();
-                    if(!t.isEmpty()) check(a,t,"",prefs.getBoolean(key+"_done_"+t,false),v->prefs.edit().putBoolean(key+"_done_"+t,v).apply());
-                }
+    private void studies() {
+        heading(lastDate.format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH),
+                "Study planner", "Tick a topic when you can explain it or solve a problem without notes.");
+        int done = 0, total = 0;
+        for (int i : StudySyllabus.ORDER) {
+            for (String topic : studyTopics(i)) {
+                total++;
+                if (prefs.getBoolean(studyKey(i) + "_done_" + topic, false)) done++;
             }
         }
-        LinearLayout study=card(body);
-        title(study,"Today's study");
-        String day="life_study_"+LocalDate.now();
-        EditText goal=field("Target minutes",prefs.getString("life_study_goal","120"),true);
-        EditText actual=field("Completed minutes",prefs.getString(day,"0"),true);
-        add(study,goal); space(study,8); add(study,actual);
-        button(study,"Save study log",true,()->{
+        LinearLayout focus = card(body);
+        focus.setBackground(bg(ACCENT_BG, 20, BORDER));
+        title(focus, "Start here");
+        desc(focus, "Physics first · Review a concept, write the formulas, then solve a question.\nMaths next · Do a short written practice set.");
+        space(focus, 12);
+        desc(focus, done + " of " + total + " topics revised");
+        bar(focus, done, Math.max(1, total));
+        if (!prefs.getBoolean("study_plan_imported", false)) {
+            space(focus, 12);
+            button(focus, "Import a prepared study plan", false, this::pickStudyPlan);
+        }
+        label(body, "SUBJECT CHECKLISTS");
+        for (int i : StudySyllabus.ORDER) renderSubject(i);
+    }
+
+    private String studyKey(int index) { return "life_subject_" + index; }
+
+    private java.util.Set<String> studyTopics(int i) {
+        java.util.Set<String> topics = new java.util.LinkedHashSet<>();
+        java.util.Collections.addAll(topics, StudySyllabus.TOPICS[i]);
+        for (String topic : prefs.getString(studyKey(i) + "_topics", "").split("\\n")) {
+            String trimmed = topic.trim();
+            if (!trimmed.isEmpty()) topics.add(trimmed);
+        }
+        return topics;
+    }
+
+    private void renderSubject(int i) {
+        String key = studyKey(i);
+        LinearLayout subject = card(body);
+        title(subject, StudySyllabus.NAMES[i]);
+        desc(subject, StudySyllabus.COVERAGE[i]);
+        String date = prefs.getString(key + "_date", "");
+        String score = prefs.getString(key + "_score", "");
+        if (!date.isEmpty()) desc(subject, (prefs.getBoolean(key + "_provisional", false) ? "Provisional exam: " : "Saved exam date: ") + date);
+        desc(subject, score.isEmpty() ? "No mark recorded" : "Latest recorded mark: " + score);
+        java.util.Set<String> topics = studyTopics(i);
+        int done = 0;
+        for (String topic : topics) if (prefs.getBoolean(key + "_done_" + topic, false)) done++;
+        space(subject, 8);
+        desc(subject, done + " / " + topics.size() + " topics revised");
+        bar(subject, done, Math.max(1, topics.size()));
+        space(subject, 8);
+        LinearLayout checklist = col();
+        add(subject, checklist);
+        boolean expanded = expandedSubjects.contains(i);
+        checklist.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        TextView toggle = button(expanded ? "Hide syllabus" : "Show syllabus", true, () -> {
+            if (!expandedSubjects.add(i)) expandedSubjects.remove(i);
+            refreshStudyScroll();
+        });
+        subject.addView(toggle, subject.indexOfChild(checklist));
+        for (String topic : topics) {
+            String topicKey = key + "_done_" + topic;
+            check(checklist, topic, "", prefs.getBoolean(topicKey, false), value -> {
+                prefs.edit().putBoolean(topicKey, value).apply();
+                refreshStudyScroll();
+            });
+        }
+        space(subject, 8);
+        button(subject, score.isEmpty() ? "Add marks" : "Update marks", false, () -> editStudyMarks(key, i));
+    }
+
+    private void refreshStudyScroll() {
+        int offset = scroll.getScrollY();
+        render();
+        scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private void editStudyMarks(String key, int subject) {
+        LinearLayout form = col();
+        form.setPadding(dp(20), dp(8), dp(20), dp(8));
+        String current = prefs.getString(key + "_score", "");
+        String[] parts = current.replaceFirst("^IA-2 ", "").split("/", -1);
+        EditText marks = field("Marks scored", parts[0], true);
+        EditText outOf = field("Out of", parts.length == 2 ? parts[1] : "30", true);
+        int decimal = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
+        marks.setInputType(decimal);
+        outOf.setInputType(decimal);
+        label(form, "MARKS SCORED"); add(form, marks);
+        label(form, "OUT OF"); add(form, outOf);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(StudySyllabus.NAMES[subject] + " marks")
+                .setView(form).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
-                int g=Integer.parseInt(goal.getText().toString()), m=Integer.parseInt(actual.getText().toString());
-                if(g<1||g>1440||m<0||m>1440) throw new NumberFormatException();
-                prefs.edit().putString("life_study_goal",String.valueOf(g)).putString(day,String.valueOf(m)).apply(); render();
-            } catch(NumberFormatException e){actual.setError("Enter valid whole minutes (0–1440)");}
-        });
-        LinearLayout budget=card(body);
-        title(budget,"Monthly budget");
-        String month="life_budget_"+java.time.YearMonth.now();
-        String[] labels={"Available balance","Food per day","Days remaining","Trimmer","Protein","Hair care kit","Academic project","Other planned expenses"};
-        EditText[] amounts=new EditText[labels.length];
-        long total=0, balance=0;
-        for(int i=0;i<labels.length;i++) {
-            label(budget,labels[i]);
-            String def=i==2?String.valueOf(LocalDate.now().lengthOfMonth()-LocalDate.now().getDayOfMonth()+1):"0";
-            amounts[i]=field(labels[i],prefs.getString(month+"_"+i,def),true);
-            add(budget,amounts[i]);
-        }
-        try {
-            balance=Long.parseLong(amounts[0].getText().toString());
-            total=Long.parseLong(amounts[1].getText().toString())*Long.parseLong(amounts[2].getText().toString());
-            for(int i=3;i<amounts.length;i++) total+=Long.parseLong(amounts[i].getText().toString());
-        } catch(NumberFormatException ignored){}
-        title(budget,"Planned expenses: ₹"+total);
-        desc(budget,"Amount to request: ₹"+Math.max(0,total-balance));
-        button(budget,"Calculate & save budget",true,()->{
-            SharedPreferences.Editor e=prefs.edit();
-            for(int i=0;i<amounts.length;i++){
-                try{
-                    long n=Long.parseLong(amounts[i].getText().toString().trim());
-                    if(n<0||n>10000000||(i==2&&n>31)) throw new NumberFormatException();
-                    e.putString(month+"_"+i,String.valueOf(n));
-                }catch(NumberFormatException ex){amounts[i].setError("Enter a valid nonnegative whole number");return;}
+                java.math.BigDecimal got = new java.math.BigDecimal(marks.getText().toString().trim());
+                java.math.BigDecimal max = new java.math.BigDecimal(outOf.getText().toString().trim());
+                if (got.signum() < 0 || max.signum() <= 0 || got.compareTo(max) > 0) throw new NumberFormatException();
+                prefs.edit().putString(key + "_score", got.toPlainString() + "/" + max.toPlainString()).apply();
+                dialog.dismiss(); refreshStudyScroll();
+            } catch (NumberFormatException e) {
+                marks.setError("Enter marks from zero up to the total");
             }
-            e.apply();render();
-        });
+        }));
+        dialog.show();
+    }
+
+    private void pickStudyPlan() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        startActivityForResult(intent, PICK_STUDY_PLAN);
+    }
+
+    private void importStudyPlan(Uri file) {
+        new Thread(() -> {
+            try (InputStream in = getContentResolver().openInputStream(file)) {
+                if (in == null) throw new IOException("No file");
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                for (int n; (n = in.read(chunk)) != -1;) {
+                    if (bytes.size() + n > 65536) throw new IOException("Plan too large");
+                    bytes.write(chunk, 0, n);
+                }
+                org.json.JSONObject plan = new org.json.JSONObject(bytes.toString("UTF-8"));
+                if (plan.getInt("formaStudyPlan") != 1) throw new IOException("Unknown plan format");
+                org.json.JSONArray subjects = plan.getJSONArray("subjects");
+                if (subjects.length() < 1 || subjects.length() > StudySyllabus.NAMES.length) throw new IOException("Invalid subject count");
+                SharedPreferences.Editor update = prefs.edit();
+                java.util.Set<Integer> seen = new java.util.HashSet<>();
+                for (int k = 0; k < subjects.length(); k++) {
+                    org.json.JSONObject subject = subjects.getJSONObject(k);
+                    int id = subject.getInt("id");
+                    if (id < 0 || id >= StudySyllabus.NAMES.length || !seen.add(id)) throw new IOException("Invalid subject");
+                    String key = studyKey(id);
+                    String date = subject.optString("date", "");
+                    String score = subject.optString("score", "");
+                    if (!date.isEmpty()) {
+                        LocalDate.parse(date);
+                        if (prefs.getString(key + "_date", "").isEmpty()) {
+                            update.putString(key + "_date", date).putBoolean(key + "_provisional", true);
+                        }
+                    }
+                    if (!score.isEmpty()) {
+                        if (!score.matches("(IA-2 )?[0-9]{1,4}([.][0-9]{1,3})?/[1-9][0-9]{0,3}")) throw new IOException("Invalid marks");
+                        if (prefs.getString(key + "_score", "").isEmpty()) update.putString(key + "_score", score);
+                    }
+                }
+                update.putBoolean("study_plan_imported", true).apply();
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) { tab = "Study"; render(); Toast.makeText(this, "Study plan imported privately", Toast.LENGTH_SHORT).show(); }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> { if (!isDestroyed()) Toast.makeText(this, "Could not import this study plan", Toast.LENGTH_LONG).show(); });
+            }
+        }).start();
+    }
+
+    private void studyProject() {
         LinearLayout project=card(body);
         title(project,"Project workspace");
         EditText projectName=field("Project title",prefs.getString("life_project_name",""),false);
@@ -449,37 +547,6 @@ public class MainActivity extends Activity {
         tasks.setSingleLine(false);tasks.setMinLines(4);
         add(project,projectName);space(project,8);add(project,tasks);
         button(project,"Save project notes",true,()->{prefs.edit().putString("life_project_name",projectName.getText().toString()).putString("life_project_tasks",tasks.getText().toString()).apply();Toast.makeText(this,"Saved privately",Toast.LENGTH_SHORT).show();});
-        LinearLayout carePlan=card(body);
-        title(carePlan,"Personal routine");
-        String[] routines={"Hair care as directed","Protein or balanced meal","Grooming check","Focused study without distractions"};
-        for(int i=0;i<routines.length;i++){
-            final String k="life_routine_"+LocalDate.now()+"_"+i;
-            check(carePlan,routines[i],"",prefs.getBoolean(k,false),v->prefs.edit().putBoolean(k,v).apply());
-        }
-        desc(carePlan,"Keep health routines flexible. Follow your clinician or product instructions; supplements are optional.");
-    }
-
-    private void editSubject(String key){
-        LinearLayout form=col();form.setPadding(dp(20),dp(12),dp(20),dp(12));
-        EditText date=field("Exam date (YYYY-MM-DD)",prefs.getString(key+"_date",""),false);
-        EditText score=field("Last score /100",prefs.getString(key+"_score",""),true);
-        EditText target=field("Target score /100",prefs.getString(key+"_target",""),true);
-        EditText topics=field("One syllabus topic per line",prefs.getString(key+"_topics",""),false);
-        topics.setSingleLine(false);topics.setMinLines(4);
-        for(EditText input:new EditText[]{date,score,target,topics}){add(form,input);space(form,8);}
-        ScrollView wrapper=new ScrollView(this);wrapper.addView(form);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Edit study plan").setView(wrapper).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String dt=date.getText().toString().trim();
-            try{if(!dt.isEmpty())LocalDate.parse(dt);}catch(Exception e){date.setError("Use YYYY-MM-DD");return;}
-            for(EditText input:new EditText[]{score,target}) {
-                String val=input.getText().toString().trim();
-                try{if(!val.isEmpty()){int n=Integer.parseInt(val);if(n<0||n>100)throw new NumberFormatException();}}
-                catch(NumberFormatException e){input.setError("Enter 0–100");return;}
-            }
-            prefs.edit().putString(key+"_date",dt).putString(key+"_score",score.getText().toString().trim()).putString(key+"_target",target.getText().toString().trim()).putString(key+"_topics",topics.getText().toString()).apply();
-            dialog.dismiss();render();
-        }));dialog.show();
     }
 
     // --- TAB 1: TODAY ---
@@ -495,7 +562,8 @@ public class MainActivity extends Activity {
         add(coach,coachText);
         space(coach,8);
         button(coach, "Reminders & routine settings", false, () -> { tab = "Profile"; render(); });
-        button(coach, "Open life planner", true, () -> { tab = "Life"; render(); });
+        button(coach, "Open study planner", true, () -> { tab = "Study"; render(); });
+        button(coach, "Project notes", false, () -> { tab = "Projects"; render(); });
         dailyCheckIn();
 
         // Daily Mindful Quote Banner
@@ -1061,7 +1129,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
-        if (req != PICK_PHOTO || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (req == PICK_STUDY_PLAN) { importStudyPlan(data.getData()); return; }
+        if (req != PICK_PHOTO) return;
 
         Uri uri = data.getData();
         final String slot = photoSlot;
@@ -1204,14 +1274,14 @@ public class MainActivity extends Activity {
                     Reminders.cancelAll(this);
                     prefs.edit().clear().putString("start", LocalDate.now().toString()).commit();
                     Toast.makeText(this, ok ? "Local data cleared" : "Some photo files could not be deleted", Toast.LENGTH_LONG).show();
-                    tab = "Today";
+                    tab = "Study";
                     render();
                 }).show());
 
         // About Card
         LinearLayout about = card(body);
         title(about, "About Forma");
-        desc(about, "An offline self-care, strength, study and budget companion.");
+        desc(about, "An offline study, self-care and strength companion.");
     }
 
     private void reminderSettings() {
