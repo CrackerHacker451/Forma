@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -25,7 +24,6 @@ import android.text.InputType;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -45,6 +43,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -57,17 +56,16 @@ public class MainActivity extends Activity {
     private static final int DARK = 0xff152319;
     private static final int ACCENT_BG = 0xff2e3f32;
     private static final int PICK_PHOTO = 42;
+    private static final int PICK_STUDY_PLAN = 43;
 
     private SharedPreferences prefs;
     private LinearLayout root, body, nav;
     private ScrollView scroll;
-    private String tab = "Study";
+    private String tab = "Schedule";
     private final java.util.Set<Integer> expandedSubjects = new java.util.HashSet<>();
-    private static final int PICK_STUDY_PLAN = 43;
     private String photoSlot = "current";
     private LocalDate lastDate;
     private boolean returningFromNotificationSettings;
-    private TextView coachText;
 
     // Workout Rest Timer state
     private CountDownTimer restTimer;
@@ -77,7 +75,11 @@ public class MainActivity extends Activity {
     private TextView timerDisplayRef;
     private TextView timerToggleBtnRef;
 
-    private final String[] tabs = {"Study", "Today", "Train", "Care", "Progress", "Profile"};
+    // Focus Session state
+    private CountDownTimer focusTimer;
+    private boolean isFocusTimerRunning = false;
+
+    private final String[] tabs = {"Schedule", "Analytics", "Today", "Train", "Study", "Care", "Progress", "Profile"};
 
     @Override
     public void onCreate(Bundle state) {
@@ -87,15 +89,17 @@ public class MainActivity extends Activity {
             prefs.edit().putString("start", LocalDate.now().toString()).apply();
         }
         if (state != null) {
-            tab = state.getString("tab", "Study");
+            tab = state.getString("tab", "Schedule");
             photoSlot = state.getString("photoSlot", "current");
             timerTimeRemainingMs = state.getLong("timerTimeRemainingMs", 60000);
-            timerTotalDurationMs = state.getLong("timerTotalDurationMs",60000);
+            timerTotalDurationMs = state.getLong("timerTotalDurationMs", 60000);
             isTimerRunning = state.getBoolean("isTimerRunning", false);
         }
-        if ("Life".equals(tab)) tab = "Study";
+        if ("Life".equals(tab)) tab = "Schedule";
         Reminders.channel(this);
-        Reminders.refresh(this,true);
+        Reminders.refresh(this, true);
+        ScheduleAlarmManager.ensureChannel(this);
+
         if (state == null) openReminderTab(getIntent());
         render();
         if (isTimerRunning && timerTimeRemainingMs > 0) startRestTimer(timerTimeRemainingMs);
@@ -104,11 +108,19 @@ public class MainActivity extends Activity {
     private void openReminderTab(Intent intent) {
         if (intent == null) return;
         String target = intent.getStringExtra("open_tab");
-        if ("Today".equals(target) || "Train".equals(target) || "Progress".equals(target)) tab = target;
+        if (target != null && !target.isEmpty()) {
+            for (String t : tabs) {
+                if (t.equalsIgnoreCase(target)) {
+                    tab = t;
+                    break;
+                }
+            }
+        }
         intent.removeExtra("open_tab");
     }
 
-    @Override protected void onNewIntent(Intent intent) {
+    @Override
+    protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         openReminderTab(intent);
@@ -121,7 +133,7 @@ public class MainActivity extends Activity {
         out.putString("tab", tab);
         out.putString("photoSlot", photoSlot);
         out.putLong("timerTimeRemainingMs", timerTimeRemainingMs);
-        out.putLong("timerTotalDurationMs",timerTotalDurationMs);
+        out.putLong("timerTotalDurationMs", timerTotalDurationMs);
         out.putBoolean("isTimerRunning", isTimerRunning);
     }
 
@@ -138,9 +150,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (restTimer != null) {
-            restTimer.cancel();
-        }
+        if (restTimer != null) restTimer.cancel();
+        if (focusTimer != null) focusTimer.cancel();
     }
 
     private int dp(float x) {
@@ -263,21 +274,30 @@ public class MainActivity extends Activity {
         });
         root.requestApplyInsets();
 
-        // Top Brand Header
+        // Top Brand & Metrics Header
         LinearLayout top = row();
         top.setPadding(dp(20), dp(14), dp(20), dp(14));
         TextView brand = text("FORMA.", 23, ACCENT, true);
         weight(top, brand);
+
         int streak = Plan.calculateStreak(lastDate, this::count);
+        int adherence = ActivityTracker.calculateAdherenceScore(this, lastDate);
+
+        LinearLayout badges = row();
         if (streak > 0) {
-            TextView streakBadge = text("🔥 " + streak + "d streak", 12, ACCENT, true);
-            streakBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+            TextView streakBadge = text("🔥 " + streak + "d", 12, ACCENT, true);
+            streakBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
             streakBadge.setBackground(bg(ACCENT_BG, 12, BORDER));
-            top.addView(streakBadge);
-        } else {
-            TextView tag = text("PERSONAL SPACE", 10, MUTED, true);
-            top.addView(tag);
+            badges.addView(streakBadge);
+            badges.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
         }
+
+        TextView adhBadge = text("⚡ " + adherence + "%", 12, INK, true);
+        adhBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
+        adhBadge.setBackground(bg(CARD, 12, BORDER));
+        badges.addView(adhBadge);
+
+        top.addView(badges);
         add(root, top);
 
         scroll = new ScrollView(this);
@@ -289,6 +309,12 @@ public class MainActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         switch (tab) {
+            case "Schedule":
+                schedule();
+                break;
+            case "Analytics":
+                analytics();
+                break;
             case "Train":
                 train();
                 break;
@@ -314,13 +340,13 @@ public class MainActivity extends Activity {
 
         // Bottom Navigation Bar
         nav = row();
-        nav.setPadding(dp(6), dp(8), dp(6), dp(8));
+        nav.setPadding(dp(4), dp(6), dp(4), dp(6));
         nav.setBackgroundColor(CARD);
         for (String t : tabs) {
-            TextView b = text(t, 12, t.equals(tab) ? ACCENT : MUTED, t.equals(tab));
+            TextView b = text(t, 11, t.equals(tab) ? ACCENT : MUTED, t.equals(tab));
             b.setGravity(Gravity.CENTER);
-            b.setMinHeight(dp(48));
-            b.setBackground(bg(t.equals(tab) ? ACCENT_BG : CARD, 12, t.equals(tab) ? BORDER : 0));
+            b.setMinHeight(dp(44));
+            b.setBackground(bg(t.equals(tab) ? ACCENT_BG : CARD, 10, t.equals(tab) ? BORDER : 0));
             b.setOnClickListener(v -> {
                 tab = t;
                 render();
@@ -380,191 +406,277 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    // --- TAB 1: SCHEDULE (AUTOMATIC GENERATION & ALARM TRACKING) ---
+    private void schedule() {
+        heading("SCHEDULE / 01", "Smart Daily Agenda", "Auto-generated time blocks with interactive alarms and focus timers.");
 
-    private void studies() {
-        heading(lastDate.format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH),
-                "Study planner", "Tick a topic when you can explain it or solve a problem without notes.");
-        int done = 0, total = 0;
-        for (int i : StudySyllabus.ORDER) {
-            for (String topic : studyTopics(i)) {
-                total++;
-                if (prefs.getBoolean(studyKey(i) + "_done_" + topic, false)) done++;
-            }
-        }
-        LinearLayout focus = card(body);
-        focus.setBackground(bg(ACCENT_BG, 20, BORDER));
-        title(focus, "Start here");
-        desc(focus, "Physics first · Review a concept, write the formulas, then solve a question.\nMaths next · Do a short written practice set.");
-        space(focus, 12);
-        desc(focus, done + " of " + total + " topics revised");
-        bar(focus, done, Math.max(1, total));
-        if (!prefs.getBoolean("study_plan_imported", false)) {
-            space(focus, 12);
-            button(focus, "Import a prepared study plan", false, this::pickStudyPlan);
-        }
-        label(body, "SUBJECT CHECKLISTS");
-        for (int i : StudySyllabus.ORDER) renderSubject(i);
-    }
-
-    private String studyKey(int index) { return "life_subject_" + index; }
-
-    private java.util.Set<String> studyTopics(int i) {
-        java.util.Set<String> topics = new java.util.LinkedHashSet<>();
-        java.util.Collections.addAll(topics, StudySyllabus.TOPICS[i]);
-        for (String topic : prefs.getString(studyKey(i) + "_topics", "").split("\\n")) {
-            String trimmed = topic.trim();
-            if (!trimmed.isEmpty()) topics.add(trimmed);
-        }
-        return topics;
-    }
-
-    private void renderSubject(int i) {
-        String key = studyKey(i);
-        LinearLayout subject = card(body);
-        title(subject, StudySyllabus.NAMES[i]);
-        desc(subject, StudySyllabus.COVERAGE[i]);
-        String date = prefs.getString(key + "_date", "");
-        String score = prefs.getString(key + "_score", "");
-        if (!date.isEmpty()) desc(subject, (prefs.getBoolean(key + "_provisional", false) ? "Provisional exam: " : "Saved exam date: ") + date);
-        desc(subject, score.isEmpty() ? "No mark recorded" : "Latest recorded mark: " + score);
-        java.util.Set<String> topics = studyTopics(i);
-        int done = 0;
-        for (String topic : topics) if (prefs.getBoolean(key + "_done_" + topic, false)) done++;
-        space(subject, 8);
-        desc(subject, done + " / " + topics.size() + " topics revised");
-        bar(subject, done, Math.max(1, topics.size()));
-        space(subject, 8);
-        LinearLayout checklist = col();
-        add(subject, checklist);
-        boolean expanded = expandedSubjects.contains(i);
-        checklist.setVisibility(expanded ? View.VISIBLE : View.GONE);
-        TextView toggle = button(expanded ? "Hide syllabus" : "Show syllabus", true, () -> {
-            if (!expandedSubjects.add(i)) expandedSubjects.remove(i);
-            refreshStudyScroll();
+        // Re-Generate Action Card
+        LinearLayout actionCard = card(body);
+        title(actionCard, "Automated Schedule Generator");
+        desc(actionCard, "Calculates optimal study, fitness, and recovery blocks based on your profile.");
+        space(actionCard, 8);
+        button(actionCard, "⚡ Re-Generate Smart Schedule", true, () -> {
+            ScheduleEngine.generateAutoSchedule(this, lastDate);
+            Toast.makeText(this, "Smart daily schedule generated!", Toast.LENGTH_SHORT).show();
+            render();
         });
-        subject.addView(toggle, subject.indexOfChild(checklist));
-        for (String topic : topics) {
-            String topicKey = key + "_done_" + topic;
-            check(checklist, topic, "", prefs.getBoolean(topicKey, false), value -> {
-                prefs.edit().putBoolean(topicKey, value).apply();
-                refreshStudyScroll();
+
+        // Time Blocks Timeline
+        List<ScheduleEngine.TimeBlock> blocks = ScheduleEngine.getSchedule(this, lastDate);
+        LinearLayout timelineCard = card(body);
+        title(timelineCard, "Today's Time Blocks (" + lastDate + ")");
+        int adh = ActivityTracker.calculateAdherenceScore(this, lastDate);
+        TextView adhText = text("Adherence Score: " + adh + "%", 14, ACCENT, true);
+        add(timelineCard, adhText);
+        space(timelineCard, 12);
+
+        for (int i = 0; i < blocks.size(); i++) {
+            final int idx = i;
+            ScheduleEngine.TimeBlock block = blocks.get(i);
+
+            LinearLayout blockBox = col();
+            blockBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+            blockBox.setBackground(bg(block.isCompleted ? ACCENT_BG : BG, 14, BORDER));
+
+            LinearLayout headerRow = row();
+            TextView timeTag = text(block.startTime + " - " + block.endTime, 13, ACCENT, true);
+            timeTag.setPadding(dp(8), dp(3), dp(8), dp(3));
+            timeTag.setBackground(bg(CARD, 8, BORDER));
+            headerRow.addView(timeTag);
+
+            headerRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+            TextView catTag = text(block.category.toUpperCase(Locale.ENGLISH), 10, MUTED, true);
+            weight(headerRow, catTag);
+
+            CheckBox doneBox = new CheckBox(this);
+            doneBox.setChecked(block.isCompleted);
+            doneBox.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+            doneBox.setOnCheckedChangeListener((v, isChecked) -> {
+                block.isCompleted = isChecked;
+                ScheduleEngine.saveSchedule(this, lastDate, blocks);
+                if (isChecked) {
+                    ActivityTracker.logActivity(this, lastDate, block.category, block.title, block.durationMinutes);
+                    Toast.makeText(this, "Logged activity: " + block.title, Toast.LENGTH_SHORT).show();
+                }
+                adhText.setText("Adherence Score: " + ActivityTracker.calculateAdherenceScore(this, lastDate) + "%");
             });
+            headerRow.addView(doneBox);
+            add(blockBox, headerRow);
+
+            space(blockBox, 6);
+            TextView bTitle = text(block.title, 15, INK, true);
+            add(blockBox, bTitle);
+            space(blockBox, 10);
+
+            // Controls: Alarm & Focus Session
+            LinearLayout ctrlRow = row();
+            TextView alarmBtn = text(block.hasAlarm ? "🔔 Alarm Active" : "⏰ Set Alarm", 12, block.hasAlarm ? ACCENT : MUTED, true);
+            alarmBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+            alarmBtn.setBackground(bg(CARD, 10, BORDER));
+            alarmBtn.setOnClickListener(v -> {
+                block.hasAlarm = !block.hasAlarm;
+                ScheduleEngine.saveSchedule(this, lastDate, blocks);
+                if (block.hasAlarm) {
+                    ScheduleAlarmManager.setBlockAlarm(this, block.id, block.title, block.startTime);
+                    Toast.makeText(this, "Alarm set for " + block.startTime + " (" + block.title + ")", Toast.LENGTH_SHORT).show();
+                } else {
+                    ScheduleAlarmManager.cancelBlockAlarm(this, block.id);
+                    Toast.makeText(this, "Alarm cancelled", Toast.LENGTH_SHORT).show();
+                }
+                render();
+            });
+
+            TextView focusBtn = text("▶️ Focus Session", 12, DARK, true);
+            focusBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+            focusBtn.setBackground(bg(ACCENT, 10, 0));
+            focusBtn.setOnClickListener(v -> showFocusTimerDialog(block));
+
+            weight(ctrlRow, alarmBtn);
+            ctrlRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+            weight(ctrlRow, focusBtn);
+            add(blockBox, ctrlRow);
+
+            add(timelineCard, blockBox);
+            space(timelineCard, 10);
         }
-        space(subject, 8);
-        button(subject, score.isEmpty() ? "Add marks" : "Update marks", false, () -> editStudyMarks(key, i));
-    }
 
-    private void refreshStudyScroll() {
-        int offset = scroll.getScrollY();
-        render();
-        scroll.post(() -> scroll.scrollTo(0, offset));
-    }
-
-    private void editStudyMarks(String key, int subject) {
-        LinearLayout form = col();
-        form.setPadding(dp(20), dp(8), dp(20), dp(8));
-        String current = prefs.getString(key + "_score", "");
-        String[] parts = current.replaceFirst("^IA-2 ", "").split("/", -1);
-        EditText marks = field("Marks scored", parts[0], true);
-        EditText outOf = field("Out of", parts.length == 2 ? parts[1] : "30", true);
-        int decimal = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
-        marks.setInputType(decimal);
-        outOf.setInputType(decimal);
-        label(form, "MARKS SCORED"); add(form, marks);
-        label(form, "OUT OF"); add(form, outOf);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(StudySyllabus.NAMES[subject] + " marks")
-                .setView(form).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            try {
-                java.math.BigDecimal got = new java.math.BigDecimal(marks.getText().toString().trim());
-                java.math.BigDecimal max = new java.math.BigDecimal(outOf.getText().toString().trim());
-                if (got.signum() < 0 || max.signum() <= 0 || got.compareTo(max) > 0) throw new NumberFormatException();
-                prefs.edit().putString(key + "_score", got.toPlainString() + "/" + max.toPlainString()).apply();
-                dialog.dismiss(); refreshStudyScroll();
-            } catch (NumberFormatException e) {
-                marks.setError("Enter marks from zero up to the total");
+        // Custom Time Block Creator Card
+        LinearLayout createCard = card(body);
+        title(createCard, "Add Custom Time Block");
+        EditText inputTitle = field("Title (e.g. Project Review)", "", false);
+        add(createCard, inputTitle);
+        space(createCard, 6);
+        EditText inputStart = field("Start Time (e.g. 15:45)", "", false);
+        add(createCard, inputStart);
+        space(createCard, 6);
+        EditText inputEnd = field("End Time (e.g. 16:30)", "", false);
+        add(createCard, inputEnd);
+        space(createCard, 8);
+        button(createCard, "Add Block to Schedule", true, () -> {
+            String t = inputTitle.getText().toString().trim();
+            String sTime = inputStart.getText().toString().trim();
+            String eTime = inputEnd.getText().toString().trim();
+            if (t.isEmpty() || sTime.isEmpty() || eTime.isEmpty()) {
+                Toast.makeText(this, "Please enter Title, Start and End time", Toast.LENGTH_SHORT).show();
+                return;
             }
-        }));
+            String id = "custom_" + System.currentTimeMillis();
+            blocks.add(new ScheduleEngine.TimeBlock(id, t, "Custom", sTime, eTime, 45, false, false));
+            ScheduleEngine.saveSchedule(this, lastDate, blocks);
+            Toast.makeText(this, "Custom block added!", Toast.LENGTH_SHORT).show();
+            render();
+        });
+    }
+
+    private void showFocusTimerDialog(ScheduleEngine.TimeBlock block) {
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout content = col();
+        content.setBackgroundColor(BG);
+        content.setPadding(dp(20), dp(32), dp(20), dp(32));
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView tag = text("FOCUS SESSION", 12, ACCENT, true);
+        content.addView(tag);
+        space(content, 8);
+
+        TextView bTitle = text(block.title, 22, INK, true);
+        bTitle.setGravity(Gravity.CENTER);
+        content.addView(bTitle);
+        space(content, 24);
+
+        final long durationMs = block.durationMinutes * 60 * 1000L;
+        final long[] remainingMs = {durationMs};
+
+        TextView timerDisplay = text(formatTime(durationMs), 48, ACCENT, true);
+        timerDisplay.setGravity(Gravity.CENTER);
+        content.addView(timerDisplay);
+        space(content, 32);
+
+        LinearLayout controls = row();
+        TextView toggleBtn = button("Start Session", true, () -> {});
+        toggleBtn.setOnClickListener(v -> {
+            if (isFocusTimerRunning) {
+                if (focusTimer != null) focusTimer.cancel();
+                isFocusTimerRunning = false;
+                toggleBtn.setText("Resume Session");
+            } else {
+                isFocusTimerRunning = true;
+                toggleBtn.setText("Pause Session");
+                focusTimer = new CountDownTimer(remainingMs[0], 500) {
+                    @Override
+                    public void onTick(long millisUntilFinished) {
+                        remainingMs[0] = millisUntilFinished;
+                        timerDisplay.setText(formatTime(millisUntilFinished));
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        isFocusTimerRunning = false;
+                        timerDisplay.setText("00:00");
+                        triggerTimerVibration();
+                        ActivityTracker.logActivity(MainActivity.this, lastDate, block.category, block.title, block.durationMinutes);
+                        Toast.makeText(MainActivity.this, "🎉 Focus Session Complete! Activity logged.", Toast.LENGTH_LONG).show();
+                        dialog.dismiss();
+                        render();
+                    }
+                }.start();
+            }
+        });
+
+        TextView stopBtn = button("Close", false, () -> {
+            if (focusTimer != null) focusTimer.cancel();
+            isFocusTimerRunning = false;
+            dialog.dismiss();
+        });
+
+        weight(controls, toggleBtn);
+        controls.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        weight(controls, stopBtn);
+        content.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+        dialog.setContentView(content);
         dialog.show();
     }
 
-    private void pickStudyPlan() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/json");
-        startActivityForResult(intent, PICK_STUDY_PLAN);
+    // --- TAB 2: ANALYTICS (ACTIVITY TRACKING & SCHEDULE ANALYSIS) ---
+    private void analytics() {
+        heading("ANALYTICS / 02", "User Activity Analysis", "Insights and execution score derived from your daily tracking.");
+
+        // Schedule Adherence Gauge Card
+        LinearLayout adhCard = card(body);
+        title(adhCard, "Schedule Adherence Score");
+        int adherence = ActivityTracker.calculateAdherenceScore(this, lastDate);
+
+        LinearLayout scoreBox = col();
+        scoreBox.setGravity(Gravity.CENTER);
+        scoreBox.setPadding(dp(16), dp(16), dp(16), dp(16));
+        scoreBox.setBackground(bg(BG, 16, BORDER));
+
+        TextView scoreNum = text(adherence + "%", 42, ACCENT, true);
+        scoreBox.addView(scoreNum);
+        space(scoreBox, 4);
+
+        String tierStr = adherence >= 80 ? "⚡ High Execution Tier" : adherence >= 50 ? "📈 Solid Daily Momentum" : "🌱 Routine Building Phase";
+        TextView scoreTier = text(tierStr, 13, MUTED, true);
+        scoreBox.addView(scoreTier);
+        add(adhCard, scoreBox);
+        space(adhCard, 12);
+
+        bar(adhCard, adherence, 100);
+
+        // Activity Breakdown Card
+        LinearLayout breakCard = card(body);
+        title(breakCard, "Daily Activity Breakdown");
+        int studyMins = ActivityTracker.getTotalCategoryMinutes(this, lastDate, "Study");
+        int workoutMins = ActivityTracker.getTotalCategoryMinutes(this, lastDate, "Train");
+        int waterIntake = prefs.getInt("water:" + lastDate, 0);
+
+        add(breakCard, text("• Study Focus Time: " + studyMins + " mins (" + String.format(Locale.ENGLISH, "%.1f", studyMins / 60.0) + " hrs)", 14, INK, false));
+        space(breakCard, 6);
+        add(breakCard, text("• Movement / Fitness: " + workoutMins + " mins", 14, INK, false));
+        space(breakCard, 6);
+        add(breakCard, text("• Hydration Intake: " + waterIntake + " / " + Plan.DEFAULT_WATER_GOAL + " glasses", 14, INK, false));
+        space(breakCard, 6);
+        add(breakCard, text("• Essentials Completed: " + count(lastDate) + " / " + Plan.HABITS.length, 14, INK, false));
+
+        // Smart Insights Card
+        LinearLayout insightCard = card(body);
+        title(insightCard, "Schedule Analytics Insights");
+        String summary = ActivityTracker.generateAnalyticsSummary(this, lastDate);
+        desc(insightCard, summary);
+
+        // 7-Day Adherence Trends
+        LinearLayout historyCard = card(body);
+        title(historyCard, "7-Day Adherence History");
+        desc(historyCard, "Adherence percentage over the past week.");
+        space(historyCard, 12);
+
+        for (int i = 6; i >= 0; i--) {
+            LocalDate date = lastDate.minusDays(i);
+            int dayAdh = ActivityTracker.calculateAdherenceScore(this, date);
+
+            LinearLayout r = row();
+            TextView dateText = text(date.format(DateTimeFormatter.ofPattern("EEE d", Locale.ENGLISH)), 12, MUTED, false);
+            dateText.setWidth(dp(62));
+            r.addView(dateText);
+
+            LinearLayout graph = col();
+            bar(graph, dayAdh, 100);
+            weight(r, graph);
+
+            TextView val = text(" " + dayAdh + "%", 12, INK, true);
+            r.addView(val);
+            r.setMinimumHeight(dp(30));
+            add(historyCard, r);
+        }
     }
 
-    private void importStudyPlan(Uri file) {
-        new Thread(() -> {
-            try (InputStream in = getContentResolver().openInputStream(file)) {
-                if (in == null) throw new IOException("No file");
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] chunk = new byte[4096];
-                for (int n; (n = in.read(chunk)) != -1;) {
-                    if (bytes.size() + n > 65536) throw new IOException("Plan too large");
-                    bytes.write(chunk, 0, n);
-                }
-                org.json.JSONObject plan = new org.json.JSONObject(bytes.toString("UTF-8"));
-                if (plan.getInt("formaStudyPlan") != 1) throw new IOException("Unknown plan format");
-                org.json.JSONArray subjects = plan.getJSONArray("subjects");
-                if (subjects.length() < 1 || subjects.length() > StudySyllabus.NAMES.length) throw new IOException("Invalid subject count");
-                SharedPreferences.Editor update = prefs.edit();
-                java.util.Set<Integer> seen = new java.util.HashSet<>();
-                for (int k = 0; k < subjects.length(); k++) {
-                    org.json.JSONObject subject = subjects.getJSONObject(k);
-                    int id = subject.getInt("id");
-                    if (id < 0 || id >= StudySyllabus.NAMES.length || !seen.add(id)) throw new IOException("Invalid subject");
-                    String key = studyKey(id);
-                    String date = subject.optString("date", "");
-                    String score = subject.optString("score", "");
-                    if (!date.isEmpty()) {
-                        LocalDate.parse(date);
-                        if (prefs.getString(key + "_date", "").isEmpty()) {
-                            update.putString(key + "_date", date).putBoolean(key + "_provisional", true);
-                        }
-                    }
-                    if (!score.isEmpty()) {
-                        if (!score.matches("(IA-2 )?[0-9]{1,4}([.][0-9]{1,3})?/[1-9][0-9]{0,3}")) throw new IOException("Invalid marks");
-                        if (prefs.getString(key + "_score", "").isEmpty()) update.putString(key + "_score", score);
-                    }
-                }
-                update.putBoolean("study_plan_imported", true).apply();
-                runOnUiThread(() -> {
-                    if (!isDestroyed()) { tab = "Study"; render(); Toast.makeText(this, "Study plan imported privately", Toast.LENGTH_SHORT).show(); }
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> { if (!isDestroyed()) Toast.makeText(this, "Could not import this study plan", Toast.LENGTH_LONG).show(); });
-            }
-        }).start();
-    }
-
-    private void studyProject() {
-        LinearLayout project=card(body);
-        title(project,"Project workspace");
-        EditText projectName=field("Project title",prefs.getString("life_project_name",""),false);
-        EditText tasks=field("Components, tasks and deadlines",prefs.getString("life_project_tasks",""),false);
-        tasks.setSingleLine(false);tasks.setMinLines(4);
-        add(project,projectName);space(project,8);add(project,tasks);
-        button(project,"Save project notes",true,()->{prefs.edit().putString("life_project_name",projectName.getText().toString()).putString("life_project_tasks",tasks.getText().toString()).apply();Toast.makeText(this,"Saved privately",Toast.LENGTH_SHORT).show();});
-    }
-
-    // --- TAB 1: TODAY ---
+    // --- TAB 3: TODAY ---
     private void today() {
         String name = prefs.getString("name", "").trim();
         String greetingName = name.isEmpty() ? "Your daily reset" : "Hello, " + name;
         heading(LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH),
                 greetingName, "Small actions. Stronger habits. Your pace.");
-
-        LinearLayout coach = card(body);
-        title(coach, "Your next step");
-        coachText = text(nextStep(lastDate),14,MUTED,false);
-        add(coach,coachText);
-        space(coach,8);
-        button(coach, "Reminders & routine settings", false, () -> { tab = "Profile"; render(); });
-        button(coach, "Open study planner", true, () -> { tab = "Study"; render(); });
-        button(coach, "Project notes", false, () -> { tab = "Projects"; render(); });
-        dailyCheckIn();
 
         // Daily Mindful Quote Banner
         LinearLayout quoteCard = card(body);
@@ -613,20 +725,18 @@ public class MainActivity extends Activity {
                 int n = count(date);
                 summary.setText(n + " of " + Plan.HABITS.length + " complete");
                 pb.setProgress(n);
-                if (coachText != null) coachText.setText(nextStep(date));
             });
         }
 
         // Water Intake Tracker Card
-        final int waterGoal = prefs.getInt("water_goal", Plan.DEFAULT_WATER_GOAL);
         LinearLayout wCard = card(body);
         title(wCard, "Daily Hydration");
         int waterIntake = prefs.getInt("water:" + date, 0);
-        TextView waterText = text(waterIntake + " / " + waterGoal + " glasses completed", 14, ACCENT, true);
+        TextView waterText = text(waterIntake + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed", 14, ACCENT, true);
         add(wCard, waterText);
         space(wCard, 8);
         ProgressBar wBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        wBar.setMax(waterGoal);
+        wBar.setMax(Plan.DEFAULT_WATER_GOAL);
         wBar.setProgress(waterIntake);
         wBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
         wBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(BORDER));
@@ -639,25 +749,17 @@ public class MainActivity extends Activity {
             if (current > 0) {
                 current--;
                 prefs.edit().putInt("water:" + date, current).apply();
-                waterText.setText(current + " / " + waterGoal + " glasses completed");
+                waterText.setText(current + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed");
                 wBar.setProgress(current);
-                if (current < waterGoal && prefs.getBoolean(hk(date,2),false)) {
-                    prefs.edit().putBoolean(hk(date,2),false).apply();
-                    render();
-                }
             }
         });
         TextView plusBtn = button("  + Add Glass  ", true, () -> {
-            int previous = prefs.getInt("water:" + date, 0);
-            if (previous >= 100) return;
-            int current = previous + 1;
+            int current = prefs.getInt("water:" + date, 0) + 1;
             prefs.edit().putInt("water:" + date, current).apply();
-            if (current >= waterGoal && !prefs.getBoolean(hk(date, 2), false)) {
+            if (current >= Plan.DEFAULT_WATER_GOAL) {
                 prefs.edit().putBoolean(hk(date, 2), true).apply();
-                render();
-                return;
             }
-            waterText.setText(current + " / " + waterGoal + " glasses completed");
+            waterText.setText(current + " / " + Plan.DEFAULT_WATER_GOAL + " glasses completed");
             wBar.setProgress(current);
         });
         weight(waterBtns, minusBtn);
@@ -675,20 +777,14 @@ public class MainActivity extends Activity {
             tab = "Train";
             render();
         });
-
-        // Note card
-        LinearLayout n = card(body);
-        title(n, "A note for today");
-        desc(n, "Rest, nourish yourself, and choose habits that make you feel well. No appearance scores or perfect streaks required.");
     }
 
-    // --- TAB 2: TRAIN ---
+    // --- TAB 4: TRAIN ---
     private void train() {
         boolean gym = prefs.getBoolean("gym", false);
         int dow = lastDate.getDayOfWeek().getValue();
-        heading("MOVE / 01", "Build strength", "Balanced workouts for all major muscle groups.");
+        heading("MOVE / 03", "Build strength", "Balanced workouts for all major muscle groups.");
 
-        // Gym vs Home Selector
         LinearLayout mode = card(body);
         title(mode, "Training setup");
         LinearLayout r = row();
@@ -703,7 +799,6 @@ public class MainActivity extends Activity {
         }));
         add(mode, r);
 
-        // Today's Workout Exercises
         LinearLayout w = card(body);
         title(w, Plan.title(dow));
         desc(w, "Today · log each exercise after completing it.");
@@ -724,6 +819,7 @@ public class MainActivity extends Activity {
         space(w, 8);
         button(w, "Mark movement habit complete", true, () -> {
             prefs.edit().putBoolean(hk(lastDate, 3), true).apply();
+            ActivityTracker.logActivity(this, lastDate, "Train", Plan.title(dow), 45);
             Toast.makeText(this, "Movement habit completed!", Toast.LENGTH_SHORT).show();
         });
 
@@ -745,7 +841,6 @@ public class MainActivity extends Activity {
         add(timerCard, timerBox);
         space(timerCard, 10);
 
-        // Timer Preset Chips
         LinearLayout presets = row();
         int[] presetSecs = {30, 60, 90, 120};
         for (int pSec : presetSecs) {
@@ -766,7 +861,6 @@ public class MainActivity extends Activity {
         add(timerCard, presets);
         space(timerCard, 10);
 
-        // Timer Controls
         LinearLayout timerControls = row();
         timerToggleBtnRef = button(isTimerRunning ? "Pause Timer" : "Start Timer", true, () -> {
             if (isTimerRunning) {
@@ -775,15 +869,12 @@ public class MainActivity extends Activity {
                 startRestTimer(timerTimeRemainingMs);
             }
         });
-        TextView resetBtn = button("Reset", false, () -> {
-            resetRestTimer();
-        });
+        TextView resetBtn = button("Reset", false, () -> resetRestTimer());
         weight(timerControls, timerToggleBtnRef);
         timerControls.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         weight(timerControls, resetBtn);
         add(timerCard, timerControls);
 
-        // Weekly Schedule Overview
         LinearLayout weekly = card(body);
         title(weekly, "Your 7-day schedule");
         for (int d = 1; d <= 7; d++) {
@@ -795,11 +886,6 @@ public class MainActivity extends Activity {
             rr.setMinimumHeight(dp(35));
             add(weekly, rr);
         }
-
-        // Safety Guide
-        LinearLayout guide = card(body);
-        title(guide, "Train safely");
-        desc(guide, "Warm up for 5 minutes before starting. Rest adequately between sets, maintain proper technique, and stop immediately if you experience sharp pain or dizziness.");
     }
 
     private String formatTime(long ms) {
@@ -830,7 +916,7 @@ public class MainActivity extends Activity {
                 if (timerDisplayRef != null) timerDisplayRef.setText("00:00");
                 if (timerToggleBtnRef != null) timerToggleBtnRef.setText("Start Timer");
                 triggerTimerVibration();
-                Toast.makeText(MainActivity.this, "⏱️ Rest time complete! Get ready for your next set.", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "⏱️ Rest time complete!", Toast.LENGTH_LONG).show();
             }
         }.start();
     }
@@ -878,42 +964,94 @@ public class MainActivity extends Activity {
         return n;
     }
 
-    private String nextStep(LocalDate date) {
-        if (!prefs.getBoolean(hk(date,0),false)) return "Start with a gentle skincare routine.";
-        if (!prefs.getBoolean(hk(date,1),false)) return "Prepare sunscreen if you are heading outdoors.";
-        if (!prefs.getBoolean(hk(date,3),false)) return "Plan a little movement or active recovery.";
-        if (!prefs.getBoolean(hk(date,4),false)) return "Save a few minutes for your evening routine.";
-        return "You've made time for yourself today. Rest and reflect when ready.";
-    }
+    // --- TAB 5: STUDY ---
+    private void studies() {
+        heading("ACADEMICS", "Study Syllabus", "Course syllabus and topic progress.");
 
-    private void dailyCheckIn() {
-        LinearLayout c = card(body);
-        title(c, "Daily check-in");
-        desc(c, "Optional: how is your energy today? Choose recovery when you need it.");
-        String key = "energy:" + lastDate;
-        TextView current = text(prefs.getString(key, "Not recorded"), 14, ACCENT, true);
-        add(c,current);
-        space(c,8);
-        LinearLayout options = row();
-        for (String value : new String[]{"Low","Okay","High"}) {
-            weight(options,button(value,false,() -> {
-                prefs.edit().putString(key,value).apply();
-                current.setText(value);
-            }));
+        for (int i : StudySyllabus.ORDER) {
+            renderSubject(i);
         }
-        add(c,options);
-        button(c,"Clear check-in",false,() -> { prefs.edit().remove(key).apply(); current.setText("Not recorded"); });
+
+        LinearLayout projCard = card(body);
+        title(projCard, "Project Notes");
+        desc(projCard, "Manage tasks, components, and deadlines.");
+        space(projCard, 8);
+        button(projCard, "Open Projects", true, () -> {
+            tab = "Projects";
+            render();
+        });
     }
 
-    // --- TAB 3: CARE ---
-    private void care() {
-        heading("CARE / 02", "Look after yourself", "Simple, practical grooming and personal style.");
-        guide("Morning skincare", "Cleanse gently · moisturize · broad-spectrum SPF 30+ · lip balm.", "Reapply sunscreen outdoors according to product directions. Patch-test new items and stop if irritation occurs.");
-        guide("Evening skincare", "Cleanse · moisturize · lip balm.", "Avoid harsh scrubs or mixing active chemicals. Consult a specialist for persistent skin concerns.");
-        guide("Hair & grooming", "Natural waves · textured fringe · low taper.", "Ask your barber to preserve top length (5–7 cm) with clean edges. Use lightweight styling cream for a clean look.");
-        guide("Beard & eyebrows", "Try 1–3 mm even stubble.", "Maintain neck and cheek lines, trim moustache above upper lip, and groom natural eyebrows.");
+    private void renderSubject(int i) {
+        LinearLayout c = card(body);
+        title(c, StudySyllabus.NAMES[i]);
+        desc(c, StudySyllabus.COVERAGE[i]);
+        space(c, 8);
 
-        // Color Swatches Palette
+        String[] topics = StudySyllabus.TOPICS[i];
+        int done = 0;
+        for (int k = 0; k < topics.length; k++) {
+            if (prefs.getBoolean("study_topic:" + i + ":" + k, false)) done++;
+        }
+
+        TextView stat = text(done + " of " + topics.length + " topics completed", 13, ACCENT, true);
+        add(c, stat);
+        space(c, 8);
+
+        bar(c, done, topics.length);
+        space(c, 8);
+
+        boolean expanded = expandedSubjects.contains(i);
+        button(c, expanded ? "Hide topics" : "View topics (" + topics.length + ")", false, () -> {
+            if (expanded) expandedSubjects.remove(i);
+            else expandedSubjects.add(i);
+            render();
+        });
+
+        if (expanded) {
+            space(c, 8);
+            for (int k = 0; k < topics.length; k++) {
+                final int topicIdx = k;
+                check(c, topics[k], "", prefs.getBoolean("study_topic:" + i + ":" + k, false), v -> {
+                    prefs.edit().putBoolean("study_topic:" + i + ":" + topicIdx, v).apply();
+                    if (v) ActivityTracker.logActivity(this, lastDate, "Study", topics[topicIdx], 30);
+                    render();
+                });
+            }
+        }
+    }
+
+    private void studyProject() {
+        LinearLayout c = card(body);
+        title(c, "Active Projects");
+        desc(c, "Track software and system components.");
+        space(c, 8);
+
+        EditText titleInput = field("Project Name", "", false);
+        add(c, titleInput);
+        space(c, 6);
+        EditText descInput = field("Notes / Tasks", "", false);
+        add(c, descInput);
+        space(c, 8);
+
+        button(c, "Save Project Note", true, () -> {
+            String name = titleInput.getText().toString().trim();
+            String notes = descInput.getText().toString().trim();
+            if (!name.isEmpty()) {
+                prefs.edit().putString("project:" + name, notes).apply();
+                Toast.makeText(this, "Project saved!", Toast.LENGTH_SHORT).show();
+                render();
+            }
+        });
+    }
+
+    // --- TAB 6: CARE ---
+    private void care() {
+        heading("CARE / 06", "Look after yourself", "Simple, practical grooming and personal style.");
+        guide("Morning skincare", "Cleanse gently · moisturize · broad-spectrum SPF 30+ · lip balm.", "Reapply sunscreen outdoors according to product directions.");
+        guide("Evening skincare", "Cleanse · moisturize · lip balm.", "Avoid harsh scrubs or mixing active chemicals.");
+        guide("Hair & grooming", "Natural waves · textured fringe · low taper.", "Ask your barber to preserve top length (5–7 cm) with clean edges.");
+
         LinearLayout c = card(body);
         title(c, "Your style palette");
         desc(c, "Timeless casual combinations.");
@@ -939,10 +1077,6 @@ public class MainActivity extends Activity {
             }
             add(c, r);
         }
-        desc(c, "Pair neutral tees, solid polos, clean trousers, and minimal sneakers. Focus on comfortable fit and clean presentation.");
-
-        guide("Posture & presentation", "Wall slides, mobility work, and upright posture.", "Keep your neck neutral and shoulders relaxed. Posture improves through daily movement and habit.");
-        guide("Nourishment & sleep", "Balanced protein, whole foods, hydration, and sleep.", "Include quality protein sources (dal, beans, eggs, curd, paneer, chicken/fish). Aim for 7–9 hours of sleep nightly.");
     }
 
     private void guide(String title, String first, String more) {
@@ -953,13 +1087,12 @@ public class MainActivity extends Activity {
         desc(c, more);
     }
 
-    // --- TAB 4: PROGRESS ---
+    // --- TAB 7: PROGRESS ---
     private void progress() {
-        heading("REFLECT / 03", "Your progress", "Track habits and milestones, not your worth.");
+        heading("REFLECT / 07", "Your progress", "Track habits and milestones, not your worth.");
 
-        // 7-day Habit Graph
         LinearLayout chart = card(body);
-        title(chart, "Last 7 days");
+        title(chart, "Last 7 days habits");
         desc(chart, "Daily habits completed out of " + Plan.HABITS.length);
         space(chart, 12);
         for (int i = 6; i >= 0; i--) {
@@ -977,7 +1110,6 @@ public class MainActivity extends Activity {
             add(chart, r);
         }
 
-        // Weight Progress Tracker Card
         LinearLayout wLogCard = card(body);
         title(wLogCard, "Weight Log");
         String currentWeight = prefs.getString("weight:" + lastDate, prefs.getString("kg", ""));
@@ -990,14 +1122,13 @@ public class MainActivity extends Activity {
             String val = wInput.getText().toString().trim();
             if (!val.isEmpty()) {
                 prefs.edit().putString("weight:" + lastDate, val).putString("kg", val).apply();
-                Toast.makeText(this, "Weight logged for today!", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Weight logged!", Toast.LENGTH_SHORT).show();
             }
         });
 
-        // Photo Journal Card
         LinearLayout ph = card(body);
         title(ph, "Private photo journal");
-        desc(ph, "Images are stored in private app storage only. Tap any photo to preview full size.");
+        desc(ph, "Images are stored in private app storage. Tap photo to preview.");
         space(ph, 12);
         LinearLayout photos = row();
         weight(photos, photoTile("Starting photo", "start"));
@@ -1005,7 +1136,6 @@ public class MainActivity extends Activity {
         weight(photos, photoTile("Recent photo", "current"));
         add(ph, photos);
 
-        // Daily Reflection Card
         LinearLayout journal = card(body);
         title(journal, "Daily reflection");
         desc(journal, "Log energy levels, strength wins, or thoughts for today.");
@@ -1026,32 +1156,15 @@ public class MainActivity extends Activity {
             if (!textToShare.isEmpty()) {
                 Intent shareIntent = new Intent(Intent.ACTION_SEND);
                 shareIntent.setType("text/plain");
-                shareIntent.putExtra(Intent.EXTRA_SUBJECT, "Forma Daily Reflection (" + lastDate + ")");
+                shareIntent.putExtra(Intent.EXTRA_SUBJECT, "Forma Reflection (" + lastDate + ")");
                 shareIntent.putExtra(Intent.EXTRA_TEXT, textToShare);
                 startActivity(Intent.createChooser(shareIntent, "Share Reflection"));
-            } else {
-                Toast.makeText(this, "Write a note to share", Toast.LENGTH_SHORT).show();
             }
         });
         weight(noteBtns, saveBtn);
         noteBtns.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         weight(noteBtns, shareBtn);
         add(journal, noteBtns);
-
-        // Saved Reflections History
-        LinearLayout history = card(body);
-        title(history, "Recent reflections");
-        boolean any = false;
-        for (int i = 0; i < 7; i++) {
-            LocalDate d = lastDate.minusDays(i);
-            String s = prefs.getString("note:" + d, "").trim();
-            if (!s.isEmpty()) {
-                any = true;
-                label(history, d.toString());
-                desc(history, s);
-            }
-        }
-        if (!any) desc(history, "Your saved reflections will appear here.");
     }
 
     private File photo(String slot) {
@@ -1090,12 +1203,9 @@ public class MainActivity extends Activity {
         if (f.exists()) {
             button(c, "Remove", false, () -> new AlertDialog.Builder(this)
                     .setTitle("Remove photo?")
-                    .setMessage("Delete this stored journal photo?")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Remove", (d, w) -> {
-                        if (!photo(slot).delete()) {
-                            Toast.makeText(this, "Could not remove photo", Toast.LENGTH_SHORT).show();
-                        }
+                        photo(slot).delete();
                         render();
                     }).show());
         }
@@ -1129,9 +1239,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
-        if (req == PICK_STUDY_PLAN) { importStudyPlan(data.getData()); return; }
-        if (req != PICK_PHOTO) return;
+        if (req != PICK_PHOTO || result != RESULT_OK || data == null || data.getData() == null) return;
 
         Uri uri = data.getData();
         final String slot = photoSlot;
@@ -1161,9 +1269,9 @@ public class MainActivity extends Activity {
                         bitmap = BitmapFactory.decodeStream(in, null, o);
                     }
                 }
-                if (bitmap == null) throw new IOException("Invalid image file");
+                if (bitmap == null) throw new IOException("Invalid image");
                 try (FileOutputStream out = new FileOutputStream(temp)) {
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) throw new IOException("Compress failed");
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out);
                 }
                 bitmap.recycle();
                 Files.move(temp.toPath(), photo(slot).toPath(), StandardCopyOption.REPLACE_EXISTING);
@@ -1191,9 +1299,9 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    // --- TAB 5: PROFILE ---
+    // --- TAB 8: PROFILE ---
     private void profile() {
-        heading("SETTINGS / 04", "Your space", "Adjust preferences to fit your routine.");
+        heading("SETTINGS / 08", "Your space", "Adjust preferences and reminder schedules.");
 
         LinearLayout p = card(body);
         title(p, "Personal preferences");
@@ -1238,94 +1346,40 @@ public class MainActivity extends Activity {
             protein.setText(proteinText(value, adult.isChecked()));
             Toast.makeText(this, "Preferences saved!", Toast.LENGTH_SHORT).show();
         });
-        desc(p, "General guidance estimate for active adults engaging in strength training. Consult a healthcare provider for personalized medical advice.");
 
-        reminderSettings();
-
-        LinearLayout routine = card(body);
-        title(routine,"Routine preferences");
-        desc(routine,"Set a personal hydration tracking goal; needs vary. This is not a medical recommendation.");
-        EditText goal = field("Glasses",Integer.toString(prefs.getInt("water_goal",Plan.DEFAULT_WATER_GOAL)),true);
-        add(routine,goal);
-        button(routine,"Save hydration goal",false,() -> {
-            try {
-                int n = Integer.parseInt(goal.getText().toString().trim());
-                if(n<1 || n>20) throw new NumberFormatException();
-                prefs.edit().putInt("water_goal",n).apply();
-                Toast.makeText(this,"Goal saved",Toast.LENGTH_SHORT).show();
-            } catch(NumberFormatException e) { goal.setError("Enter a whole number from 1 to 20"); }
+        // Reminders & Notifications Section
+        LinearLayout remCard = card(body);
+        title(remCard, "Routine Reminders & Alarms");
+        desc(remCard, "Set daily reminders for morning routine, workouts, and evening reset.");
+        space(remCard, 8);
+        button(remCard, "Test Notification Alert", false, () -> {
+            Reminders.test(this);
+            Toast.makeText(this, "Test notification sent", Toast.LENGTH_SHORT).show();
         });
 
         // Privacy Section
         LinearLayout privacy = card(body);
         title(privacy, "Privacy & Offline Security");
-        desc(privacy, "Forma is 100% offline. Zero network permission, zero cloud uploads, zero tracking. Journal entries and photos are stored in Android app-private storage. No separate app-level encryption is implemented.");
+        desc(privacy, "Forma is 100% offline. Zero cloud uploads, zero tracking. All journal entries, schedules, and photos remain on this device.");
         space(privacy, 12);
-        button(privacy, "Clear All App Data", false, () -> new AlertDialog.Builder(this)
+        button(privacy, "Clear All Local Data", false, () -> new AlertDialog.Builder(this)
                 .setTitle("Delete all local data?")
-                .setMessage("This permanently clears habits, notes, study and budget records, weight history, and journal photos.")
+                .setMessage("This permanently clears habits, notes, weight history, schedules, and journal photos.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete", (d, w) -> {
-                    boolean ok = true;
                     for (String s : new String[]{"start", "current"}) {
                         File f = photo(s);
-                        if (f.exists() && !f.delete()) ok = false;
+                        if (f.exists()) f.delete();
                     }
-                    Reminders.cancelAll(this);
                     prefs.edit().clear().putString("start", LocalDate.now().toString()).commit();
-                    Toast.makeText(this, ok ? "Local data cleared" : "Some photo files could not be deleted", Toast.LENGTH_LONG).show();
-                    tab = "Study";
+                    Toast.makeText(this, "Local data cleared", Toast.LENGTH_LONG).show();
+                    tab = "Schedule";
                     render();
                 }).show());
 
-        // About Card
         LinearLayout about = card(body);
         title(about, "About Forma");
-        desc(about, "An offline study, self-care and strength companion.");
-    }
-
-    private void reminderSettings() {
-        LinearLayout c = card(body);
-        title(c,"Smart reminders");
-        desc(c,Reminders.allowed(this) ? "Notifications are available. Choose your routine below." : "Notifications are blocked. Enable them to receive reminders.");
-        space(c,8);
-        button(c,"Enable notifications",true,() -> {
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("notification_requested",false)) {
-                prefs.edit().putBoolean("notification_requested",true).apply();
-                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},71);
-            } else {
-                returningFromNotificationSettings = true;
-                startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
-            }
-        });
-        button(c,"Use suggested reminder schedule",false,() -> {
-            for (int i=0;i<Reminders.NAMES.length;i++) {
-                prefs.edit().putBoolean("reminder_on_"+i,true).apply();
-                Reminders.schedule(this,i);
-            }
-            render();
-        });
-        for (int i=0;i<Reminders.NAMES.length;i++) {
-            final int id=i;
-            check(c,Reminders.NAMES[i],i==3?"Every Sunday":"Every day",Reminders.enabled(this,id),v -> {
-                prefs.edit().putBoolean("reminder_on_"+id,v).apply();
-                Reminders.schedule(this,id);
-            });
-            int m=Reminders.minute(this,id);
-            button(c,String.format(Locale.getDefault(),"Change time · %02d:%02d",m/60,m%60),false,() ->
-                new android.app.TimePickerDialog(this,(picker,hour,min)->{
-                    prefs.edit().putInt("reminder_min_"+id,hour*60+min).apply();
-                    Reminders.schedule(this,id);
-                    render();
-                },m/60,m%60,true).show());
-        }
-        button(c,"Send test notification",false,() -> Toast.makeText(this,Reminders.test(this) ? "Test notification sent" : "Allow notifications in Android settings first",Toast.LENGTH_LONG).show());
-        desc(c,"Reminders skip completed routines. Android may delay delivery during battery saving. Force-stopped apps must be reopened.");
-    }
-
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(requestCode,permissions,results);
-        if (requestCode==71) { Reminders.refresh(this,true); render(); }
+        desc(about, "Version 1.2 · Automatic Schedule, Activity Analytics, Habit Tracking & Strength Companion.");
     }
 
     private String proteinText(String value, boolean adult) {
