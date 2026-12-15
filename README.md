@@ -37,3 +37,8 @@ AGP 8.7.3, Gradle 8.9, Java 17, min SDK 26, target SDK 35. Compatibility: https:
 - Custom hydration tracking goal, improved hydration checklist synchronization, and corrected local storage privacy language.
 - CI compiles pure Java plan and scheduling tests without Android classes. The Android app still needs actual device testing.
 - Manual checks: permission allow/deny, channel disabled, scheduled prompt with app closed, notification tap, completed habit suppression, disable/re-enable, reboot and time change, hydration goal, check-in, data clear and upgrade from 1.x.
+
+## Study-first planner
+- Study opens on a normal launch. Subject cards contain ready-to-use topic checklists, revision progress and marks. Coverage labels distinguish the available teaching lists from a confirmed complete final-exam syllabus.
+- No syllabus or dates need to be typed. An optional locally imported JSON plan supplies provisional dates and marks. Imports only fill blank date and mark fields; matching course IDs preserve legacy checklist progress and custom topics. No personal study plan is embedded or uploaded.
+- Budget is no longer available in navigation. Existing locally stored values are not erased. Project notes remain under Today > Project notes; prior wellness screens and reminder destinations still work.

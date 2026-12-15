@@ -13,7 +13,15 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Install Android platform
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not found}}"
+          manager="$(command -v sdkmanager || true)"
+          if [ -z "$manager" ]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+          test -x "$manager" || { echo "Android command-line tools not available"; exit 1; }
+          "$manager" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Test plan logic
         run: |
           mkdir -p /tmp/forma-tests
